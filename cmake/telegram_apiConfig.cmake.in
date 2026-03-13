@@ -1,0 +1,23 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+if(NOT TARGET userver::core)
+    find_dependency(userver REQUIRED COMPONENTS core)
+endif()
+
+if(NOT TARGET telegram::api)
+    add_library(telegram::api UNKNOWN IMPORTED)
+    set_target_properties(
+        telegram::api
+        PROPERTIES
+            IMPORTED_LOCATION
+                "@PACKAGE_TELEGRAM_API_LIBRARY_DIR@/@TELEGRAM_API_LIBRARY_FILENAME@"
+            INTERFACE_INCLUDE_DIRECTORIES
+                "@PACKAGE_TELEGRAM_API_INCLUDE_DIR@"
+            INTERFACE_LINK_LIBRARIES
+                "userver::core"
+    )
+endif()
+
+check_required_components(telegram_api)
