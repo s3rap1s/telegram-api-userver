@@ -1,45 +1,41 @@
 #pragma once
 
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <utility>
 #include <vector>
 
-#include <userver/concurrent/background_task_storage.hpp>
 #include <userver/engine/mutex.hpp>
-#include <userver/engine/task/task_processor_fwd.hpp>
 #include <userver/logging/log.hpp>
 
 #include <tg/bot_api.hpp>
 
 namespace tg {
 
-class AsyncDispatcherContext final {
+class UpdateContext final {
    public:
-    AsyncDispatcherContext(BotApi& api_ref, const Update& update_ref) : api(api_ref), update(update_ref) {}
+    UpdateContext(BotApi& api_ref, const Update& update_ref) : api(api_ref), update(update_ref) {}
 
     BotApi& api;
     const Update& update;
 };
 
-class AsyncDispatcher final {
+class Dispatcher final {
    public:
-    using UpdateHandler = std::function<void(AsyncDispatcherContext&)>;
+    using UpdateHandler = std::function<void(UpdateContext&)>;
 
     template <typename T>
-    using EventHandler = std::function<void(AsyncDispatcherContext&, const T&)>;
+    using EventHandler = std::function<void(UpdateContext&, const T&)>;
 
-    AsyncDispatcher(BotApi& api_ref, userver::engine::TaskProcessor& task_processor_ref)
-        : state(std::make_shared<State>(api_ref, task_processor_ref)) {}
+    explicit Dispatcher(BotApi& api_ref) : state(std::make_shared<State>(api_ref)) {}
 
-    ~AsyncDispatcher() { Stop(); }
+    ~Dispatcher() = default;
 
-    AsyncDispatcher(const AsyncDispatcher&) = delete;
-    AsyncDispatcher& operator=(const AsyncDispatcher&) = delete;
-    AsyncDispatcher(AsyncDispatcher&&) noexcept = default;
-    AsyncDispatcher& operator=(AsyncDispatcher&&) noexcept = default;
+    Dispatcher(const Dispatcher&) = delete;
+    Dispatcher& operator=(const Dispatcher&) = delete;
+    Dispatcher(Dispatcher&&) noexcept = default;
+    Dispatcher& operator=(Dispatcher&&) noexcept = default;
 
     void OnUpdate(UpdateHandler handler) {
         AddRoute(Route{
@@ -185,9 +181,9 @@ class AsyncDispatcher final {
             std::move(handler));
     }
 
-    bool Dispatch(Update update) {
+    void Dispatch(Update update) {
         const auto st = state;
-        if (!st || !st->is_running.load(std::memory_order_acquire)) return false;
+        if (!st) return;
 
         std::vector<Route> routes_snapshot;
         {
@@ -195,35 +191,15 @@ class AsyncDispatcher final {
             routes_snapshot = st->routes;
         }
 
-        st->tasks.AsyncDetach("tg-update-dispatch",
-                              [st, update = std::move(update), routes = std::move(routes_snapshot)]() mutable {
-                                  try {
-                                      AsyncDispatcherContext context{st->api, update};
-                                      for (const auto& route : routes) {
-                                          if (!route.match(update)) continue;
-                                          route.invoke(context);
-                                      }
-                                  } catch (const std::exception& e) {
-                                      LOG_ERROR() << "Async dispatcher update failed: " << e.what();
-                                  }
-                              });
-
-        return true;
-    }
-
-    void Start() {
-        const auto st = state;
-        if (!st) return;
-        st->is_running.store(true, std::memory_order_release);
-    }
-
-    void Stop() noexcept {
-        const auto st = state;
-        if (!st) return;
-
-        if (st->stop_started.exchange(true, std::memory_order_acq_rel)) return;
-        st->is_running.store(false, std::memory_order_release);
-        st->tasks.CancelAndWait();
+        try {
+            UpdateContext context{st->api, update};
+            for (const auto& route : routes_snapshot) {
+                if (!route.match(update)) continue;
+                route.invoke(context);
+            }
+        } catch (const std::exception& e) {
+            LOG_ERROR() << "Dispatcher update failed: " << e.what();
+        }
     }
 
    private:
@@ -236,17 +212,12 @@ class AsyncDispatcher final {
     using OptionalAccessor = std::function<const Optional<T>&(const Update&)>;
 
     struct State final {
-        State(BotApi& api_ref, userver::engine::TaskProcessor& task_processor_ref)
-            : api(api_ref), tasks(task_processor_ref) {}
+        explicit State(BotApi& api_ref) : api(api_ref) {}
 
         BotApi& api;
-        userver::concurrent::BackgroundTaskStorage tasks;
 
         mutable userver::engine::Mutex routes_mutex;
         std::vector<Route> routes;
-
-        std::atomic<bool> is_running{true};
-        std::atomic<bool> stop_started{false};
     };
 
     void AddRoute(Route route) {
@@ -265,8 +236,8 @@ class AsyncDispatcher final {
                     const auto& value = accessor(update);
                     return value.has_value();
                 },
-            .invoke = [accessor, handler = std::move(handler)](
-                          AsyncDispatcherContext& context) { handler(context, *accessor(context.update)); },
+            .invoke =
+                [accessor, handler = std::move(handler)](UpdateContext& context) { handler(context, *accessor(context.update)); },
         });
     }
 
