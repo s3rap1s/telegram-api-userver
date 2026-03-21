@@ -126,9 +126,6 @@ JsonClient::Json JsonClient::CallJson(std::string_view method, const Json& paylo
 
     try {
         if (!resp->IsOk()) {
-            LOG_ERROR() << "Telegram API HTTP error: method=" << method << " status=" << status
-                        << " error_code=" << root["error_code"].As<int>(0)
-                        << " description=" << root["description"].As<std::string>("<no description>");
             ThrowTelegramError(method, ApiErrorKind::kHttp, root, status, body_snippet);
         }
 
